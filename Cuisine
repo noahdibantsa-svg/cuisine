@@ -1,0 +1,397 @@
+# syntax=docker/dockerfile:1.4
+# =====================================================================
+#  Saveurs & Co - site de cuisine Laravel (Blade) en UN SEUL fichier
+#  Hébergement : Render (Web Service > Docker) ou tout hébergeur Docker.
+#  Ce Dockerfile télécharge Laravel, écrit toutes les pages Blade
+#  (@extends, @section, @yield, @include, @push, @stack) puis lance le site.
+# =====================================================================
+FROM php:8.3-cli
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git unzip \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+ENV COMPOSER_ALLOW_SUPERUSER=1
+
+# 1) Installation de Laravel
+RUN composer create-project laravel/laravel /app --prefer-dist --no-interaction
+WORKDIR /app
+
+# 2) Fichiers du site
+COPY <<'END_OF_FILE' /app/routes/web.php
+<?php
+
+use App\Http\Controllers\CuisineController;
+use Illuminate\Support\Facades\Route;
+
+Route::get('/', [CuisineController::class, 'accueil'])->name('accueil');
+Route::get('/recettes', [CuisineController::class, 'index'])->name('recettes.index');
+Route::get('/recettes/{slug}', [CuisineController::class, 'show'])->name('recettes.show');
+Route::get('/contact', [CuisineController::class, 'contact'])->name('contact');
+Route::post('/contact', [CuisineController::class, 'envoyer'])->name('contact.envoyer');
+END_OF_FILE
+
+COPY <<'END_OF_FILE' /app/app/Http/Controllers/CuisineController.php
+<?php
+
+namespace App\Http\Controllers;
+
+use Illuminate\Http\Request;
+
+class CuisineController extends Controller
+{
+    private function recettes()
+    {
+        return collect([
+            [
+                'slug' => 'poulet-moambe', 'titre' => 'Poulet moambé', 'categorie' => 'Plat',
+                'temps' => 90, 'difficulte' => 'Moyen', 'emoji' => '🍗',
+                'resume' => 'Poulet mijoté dans une sauce onctueuse à la noix de palme.',
+                'ingredients' => ['1 poulet découpé', '500 g de pâte de noix de palme', '2 oignons', '3 gousses d\'ail', 'Sel, piment'],
+                'etapes' => ['Faire revenir le poulet avec les oignons et l\'ail.', 'Ajouter la pâte de noix de palme diluée dans de l\'eau chaude.', 'Laisser mijoter 1 h à feu doux.', 'Servir avec du riz ou du manioc.'],
+            ],
+            [
+                'slug' => 'salade-de-fruits', 'titre' => 'Salade de fruits frais', 'categorie' => 'Dessert',
+                'temps' => 15, 'difficulte' => 'Facile', 'emoji' => '🍓',
+                'resume' => 'Une salade fraîche, colorée et sans cuisson.',
+                'ingredients' => ['2 bananes', '1 mangue', '1 ananas', '2 oranges', 'Le jus d\'un citron'],
+                'etapes' => ['Éplucher et couper les fruits en dés.', 'Arroser de jus de citron et d\'orange.', 'Réserver 30 min au frais avant de servir.'],
+            ],
+            [
+                'slug' => 'omelette-aux-herbes', 'titre' => 'Omelette aux herbes', 'categorie' => 'Petit-déjeuner',
+                'temps' => 10, 'difficulte' => 'Facile', 'emoji' => '🍳',
+                'resume' => 'Rapide, moelleuse et parfumée.',
+                'ingredients' => ['3 œufs', 'Persil et ciboulette', '1 noix de beurre', 'Sel, poivre'],
+                'etapes' => ['Battre les œufs avec les herbes, le sel et le poivre.', 'Faire fondre le beurre à la poêle.', 'Verser, cuire 2 min, plier et servir.'],
+            ],
+            [
+                'slug' => 'soupe-de-legumes', 'titre' => 'Soupe de légumes', 'categorie' => 'Entrée',
+                'temps' => 40, 'difficulte' => 'Facile', 'emoji' => '🥕',
+                'resume' => 'Une soupe réconfortante pour toute la famille.',
+                'ingredients' => ['3 carottes', '2 pommes de terre', '1 poireau', '1 oignon', '1 l de bouillon'],
+                'etapes' => ['Éplucher et couper les légumes.', 'Les faire revenir 5 min.', 'Couvrir de bouillon et cuire 30 min.', 'Mixer selon la texture souhaitée.'],
+            ],
+        ]);
+    }
+
+    public function accueil()
+    {
+        return view('pages.accueil', ['vedettes' => $this->recettes()->take(3)]);
+    }
+
+    public function index(Request $request)
+    {
+        $recettes = $this->recettes();
+        $categories = $recettes->pluck('categorie')->unique()->values();
+
+        return view('pages.recettes', compact('recettes', 'categories'));
+    }
+
+    public function show($slug)
+    {
+        $recette = $this->recettes()->firstWhere('slug', $slug);
+        abort_if(!$recette, 404);
+
+        return view('pages.recette', compact('recette'));
+    }
+
+    public function contact()
+    {
+        return view('pages.contact');
+    }
+
+    public function envoyer(Request $request)
+    {
+        $request->validate([
+            'nom' => 'required|string|max:100',
+            'email' => 'required|email',
+            'message' => 'required|string|min:10',
+        ]);
+
+        return redirect()->route('contact')->with('ok', 'Merci ! Votre message a bien été envoyé.');
+    }
+}
+END_OF_FILE
+
+COPY <<'END_OF_FILE' /app/app/Providers/AppServiceProvider.php
+<?php
+
+namespace App\Providers;
+
+use Illuminate\Support\Facades\URL;
+use Illuminate\Support\ServiceProvider;
+
+class AppServiceProvider extends ServiceProvider
+{
+    public function register(): void
+    {
+        //
+    }
+
+    public function boot(): void
+    {
+        // Derrière le proxy HTTPS de l'hébergeur, forcer https pour le CSS et les formulaires
+        if (env('APP_ENV') === 'production') {
+            URL::forceScheme('https');
+        }
+    }
+}
+END_OF_FILE
+
+COPY <<'END_OF_FILE' /app/public/css/cuisine.css
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, sans-serif; color: #2c2c2c; background: #fffaf5; line-height: 1.6; }
+.container { max-width: 1000px; margin: 0 auto; padding: 0 1rem; }
+main.container { padding-top: 1.5rem; padding-bottom: 2rem; min-height: 70vh; }
+
+.site-header { background: #d35400; }
+.nav { display: flex; justify-content: space-between; align-items: center; padding: .8rem 1rem; flex-wrap: wrap; gap: .5rem; }
+.logo { color: #fff; font-weight: 700; font-size: 1.3rem; text-decoration: none; }
+.nav nav a { color: #ffe7d3; margin-left: 1rem; text-decoration: none; }
+.nav nav a.actif, .nav nav a:hover { color: #fff; text-decoration: underline; }
+
+.hero { text-align: center; padding: 3rem 1rem; background: #ffe7d3; border-radius: 12px; margin-bottom: 2rem; }
+.hero h1 { margin-top: 0; color: #a84300; }
+
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 1.2rem; }
+.card { background: #fff; padding: 1.2rem; border-radius: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.08); }
+.card-emoji { font-size: 2.5rem; }
+.card h3 { margin: .4rem 0; }
+.badge { background: #ffe7d3; color: #a84300; padding: .1rem .6rem; border-radius: 999px; font-size: .8rem; }
+.meta { color: #777; font-size: .9rem; }
+
+.btn { display: inline-block; background: #d35400; color: #fff; padding: .5rem 1rem; border: 0; border-radius: 8px; text-decoration: none; cursor: pointer; font-size: 1rem; }
+.btn:hover { background: #a84300; }
+.btn-grand { padding: .8rem 1.5rem; }
+
+.deux-colonnes { display: grid; grid-template-columns: 1fr 2fr; gap: 2rem; }
+@media (max-width: 700px) { .deux-colonnes { grid-template-columns: 1fr; } }
+
+.formulaire { display: grid; gap: 1rem; max-width: 500px; }
+.formulaire label { display: grid; gap: .3rem; font-weight: 600; }
+.formulaire input, .formulaire textarea { padding: .6rem; border: 1px solid #ccc; border-radius: 8px; font: inherit; }
+.alerte { padding: .8rem 1rem; border-radius: 8px; }
+.succes { background: #e0f5e4; color: #1e6b2e; }
+.erreur { background: #fde4e4; color: #a12626; list-style: none; }
+
+.site-footer { background: #3b2a20; color: #e8d9cc; text-align: center; padding: 1.2rem 0; }
+END_OF_FILE
+
+COPY <<'END_OF_FILE' /app/resources/views/layouts/app.blade.php
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>@yield('title', 'Accueil') | Saveurs & Co</title>
+    <link rel="stylesheet" href="{{ asset('css/cuisine.css') }}">
+    {{-- CSS propre à chaque page --}}
+    @stack('styles')
+</head>
+<body>
+    @include('partials.header')
+
+    <main class="container">
+        @yield('content')
+    </main>
+
+    @include('partials.footer')
+
+    {{-- JS propre à chaque page --}}
+    @stack('scripts')
+</body>
+</html>
+END_OF_FILE
+
+COPY <<'END_OF_FILE' /app/resources/views/partials/header.blade.php
+<header class="site-header">
+    <div class="container nav">
+        <a href="{{ route('accueil') }}" class="logo">🍽️ Saveurs &amp; Co</a>
+        <nav>
+            <a href="{{ route('accueil') }}" class="{{ request()->routeIs('accueil') ? 'actif' : '' }}">Accueil</a>
+            <a href="{{ route('recettes.index') }}" class="{{ request()->routeIs('recettes.*') ? 'actif' : '' }}">Recettes</a>
+            <a href="{{ route('contact') }}" class="{{ request()->routeIs('contact') ? 'actif' : '' }}">Contact</a>
+        </nav>
+    </div>
+</header>
+END_OF_FILE
+
+COPY <<'END_OF_FILE' /app/resources/views/partials/footer.blade.php
+<footer class="site-footer">
+    <div class="container">
+        <p>© {{ date('Y') }} Saveurs &amp; Co — Cuisinez simple, mangez bien.</p>
+    </div>
+</footer>
+END_OF_FILE
+
+COPY <<'END_OF_FILE' /app/resources/views/partials/recette-card.blade.php
+<article class="card" data-categorie="{{ $r['categorie'] }}">
+    <div class="card-emoji">{{ $r['emoji'] }}</div>
+    <span class="badge">{{ $r['categorie'] }}</span>
+    <h3>{{ $r['titre'] }}</h3>
+    <p>{{ $r['resume'] }}</p>
+    <p class="meta">⏱ {{ $r['temps'] }} min · {{ $r['difficulte'] }}</p>
+    <a class="btn" href="{{ route('recettes.show', $r['slug']) }}">Voir la recette</a>
+</article>
+END_OF_FILE
+
+COPY <<'END_OF_FILE' /app/resources/views/pages/accueil.blade.php
+@extends('layouts.app')
+
+@section('title', 'Accueil')
+
+@section('content')
+    <section class="hero">
+        <h1>Bienvenue chez Saveurs &amp; Co</h1>
+        <p>Des recettes simples, savoureuses et faciles à réaliser.</p>
+        <a class="btn btn-grand" href="{{ route('recettes.index') }}">Découvrir les recettes</a>
+    </section>
+
+    <h2>Recettes à la une</h2>
+    <div class="grid">
+        @foreach ($vedettes as $r)
+            @include('partials.recette-card', ['r' => $r])
+        @endforeach
+    </div>
+@endsection
+END_OF_FILE
+
+COPY <<'END_OF_FILE' /app/resources/views/pages/recettes.blade.php
+@extends('layouts.app')
+
+@section('title', 'Toutes les recettes')
+
+@push('styles')
+<style>
+    .filtres { display: flex; gap: .5rem; flex-wrap: wrap; margin-bottom: 1.5rem; }
+    .filtres button { border: 1px solid #d35400; background: #fff; color: #d35400;
+        padding: .4rem .9rem; border-radius: 999px; cursor: pointer; }
+    .filtres button.actif { background: #d35400; color: #fff; }
+</style>
+@endpush
+
+@section('content')
+    <h1>Toutes les recettes</h1>
+
+    <div class="filtres">
+        <button class="actif" data-filtre="tout">Tout</button>
+        @foreach ($categories as $cat)
+            <button data-filtre="{{ $cat }}">{{ $cat }}</button>
+        @endforeach
+    </div>
+
+    <div class="grid">
+        @foreach ($recettes as $r)
+            @include('partials.recette-card', ['r' => $r])
+        @endforeach
+    </div>
+@endsection
+
+@push('scripts')
+<script>
+    const boutons = document.querySelectorAll('.filtres button');
+    const cartes = document.querySelectorAll('.card');
+
+    boutons.forEach(b => b.addEventListener('click', () => {
+        boutons.forEach(x => x.classList.remove('actif'));
+        b.classList.add('actif');
+        cartes.forEach(c => {
+            c.style.display = (b.dataset.filtre === 'tout' || c.dataset.categorie === b.dataset.filtre) ? '' : 'none';
+        });
+    }));
+</script>
+@endpush
+END_OF_FILE
+
+COPY <<'END_OF_FILE' /app/resources/views/pages/recette.blade.php
+@extends('layouts.app')
+
+@section('title', $recette['titre'])
+
+@push('styles')
+<style>
+    .ingredients li.coche { text-decoration: line-through; color: #999; }
+    .ingredients li { cursor: pointer; margin-bottom: .4rem; }
+</style>
+@endpush
+
+@section('content')
+    <a href="{{ route('recettes.index') }}">← Retour aux recettes</a>
+
+    <h1>{{ $recette['emoji'] }} {{ $recette['titre'] }}</h1>
+    <p class="meta">{{ $recette['categorie'] }} · ⏱ {{ $recette['temps'] }} min · {{ $recette['difficulte'] }}</p>
+
+    <div class="deux-colonnes">
+        <section>
+            <h2>Ingrédients</h2>
+            <p class="meta">Cliquez sur un ingrédient pour le cocher.</p>
+            <ul class="ingredients">
+                @foreach ($recette['ingredients'] as $ing)
+                    <li>{{ $ing }}</li>
+                @endforeach
+            </ul>
+        </section>
+
+        <section>
+            <h2>Préparation</h2>
+            <ol>
+                @foreach ($recette['etapes'] as $etape)
+                    <li>{{ $etape }}</li>
+                @endforeach
+            </ol>
+        </section>
+    </div>
+@endsection
+
+@push('scripts')
+<script>
+    document.querySelectorAll('.ingredients li').forEach(li =>
+        li.addEventListener('click', () => li.classList.toggle('coche'))
+    );
+</script>
+@endpush
+END_OF_FILE
+
+COPY <<'END_OF_FILE' /app/resources/views/pages/contact.blade.php
+@extends('layouts.app')
+
+@section('title', 'Contact')
+
+@section('content')
+    <h1>Contactez-nous</h1>
+
+    @if (session('ok'))
+        <p class="alerte succes">{{ session('ok') }}</p>
+    @endif
+
+    @if ($errors->any())
+        <ul class="alerte erreur">
+            @foreach ($errors->all() as $e)
+                <li>{{ $e }}</li>
+            @endforeach
+        </ul>
+    @endif
+
+    <form method="POST" action="{{ route('contact.envoyer') }}" class="formulaire">
+        @csrf
+        <label>Nom <input type="text" name="nom" value="{{ old('nom') }}"></label>
+        <label>Email <input type="email" name="email" value="{{ old('email') }}"></label>
+        <label>Message <textarea name="message" rows="5">{{ old('message') }}</textarea></label>
+        <button class="btn" type="submit">Envoyer</button>
+    </form>
+@endsection
+END_OF_FILE
+
+# 3) Configuration de production (pas de base de données nécessaire)
+ENV APP_ENV=production \
+    APP_DEBUG=false \
+    SESSION_DRIVER=file \
+    CACHE_STORE=file \
+    LOG_CHANNEL=stderr
+
+RUN chmod -R 777 storage bootstrap/cache
+
+# 4) Lancement (Render fournit la variable PORT)
+EXPOSE 10000
+CMD ["sh", "-c", "php artisan serve --host=0.0.0.0 --port=${PORT:-10000}"]
